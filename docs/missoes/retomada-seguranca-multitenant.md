@@ -1,9 +1,12 @@
 # Retomada — cerca de tenant para `ctx.supabase` nos handlers MCP
 
-> Registro de retomada. Não é doutrina nem spec: é o estado de uma investigação em
-> curso na branch `fix/cerca-tenant-cliente-admin-por-parametro`, escrito em
-> 08/12/2026, para a próxima sessão (humana ou agente) continuar sem refazer a
-> auditoria. Linhas citadas valem para o HEAD `1f0cc8ed9`; confira antes de usar.
+> Registro de retomada. Não é doutrina nem spec: é o estado de uma investigação,
+> escrita em 08/12/2026 e atualizada em 10/12/2026, para a próxima sessão
+> (humana ou agente) continuar sem refazer a auditoria. A investigação migrou para
+> a branch `fix/cerca-tenant-ctx-supabase`, criada sobre `upstream/main`
+> (`16239369f`); o HEAD é `7bf2aa6e2` (upstream/main + este documento) com as
+> mudanças de teste ainda não comitadas. As linhas citadas no §4 são as do HEAD
+> antigo (`1f0cc8ed9`); o mapa do estado atual está no §9.
 
 ## 1. Objetivo
 
@@ -198,3 +201,176 @@ qualquer código. O plano deve cobrir:
   `C:\Users\svieira\AppData\Local\Temp\claude\s\284077480144\scratchpad\`
   (`harness.cjs`, `mutacao.cjs`, `censo.cjs`, `negativos.cjs`, `memoria.cjs`) —
   pasta temporária, pode ser limpa pelo sistema.
+
+## 9. Estado em 10/12/2026 — a regra implementada (etapa 2)
+
+> Esta seção registra o que já foi feito. O que continua pendente está no fim.
+
+### 9.1 A lacuna original (confirmada)
+
+O caso 2 de `ehReceptorAdmin` só reconhecia `X.supabase` quando o **parâmetro**
+`X` tinha anotação de tipo (`decl.type !== undefined`). O handler de ferramenta
+MCP não anota `ctx` — o tipo vem do contexto de
+`handler: (input, ctx: McpContext) => …` em `lib/mcp/types.ts` — e o despacho é
+dinâmico (`tool.handler(input, ctx)`). Medido antes da regra: 27 cadeias
+`ctx.supabase` reconhecidas (todas com `ctx: McpContext` anotado) e 34 fora da
+varredura.
+
+### 9.2 A regra implementada
+
+Implementada **dentro do caso 2** de `ehReceptorAdmin`
+(`tests/unit/helpers/cliente-admin.ts`), não como OR externo: assim ela vale
+também para `ctx.supabase.schema("public").from(...)` (recursão do caso 1) e para
+a prova por chamada. A resolução de módulo que estava embutida em
+`escopoDoModulo` foi extraída para `caminhoDoModulo(modulo, deOnde)` — mesma
+lógica (`@/` pela raiz do repo, `./`/`../` a partir de quem importa, `null` para
+pacote e para fonte sem lugar no disco) — e passou a ser usada pelos dois
+caminhos.
+
+A regra reconhece `X.supabase` como cliente admin **somente** quando todas as
+condições valem:
+
+1. a propriedade acessada é `supabase`;
+2. `X` é um identificador que resolve para um **parâmetro** de função;
+3. esse parâmetro é o **segundo** (`parameters[1]`) e **não tem anotação**;
+4. a função é o `handler` **inline** (arrow ou function expression) de uma
+   propriedade chamada `handler`;
+5. o objeto do `handler` está numa **variável com anotação de tipo**;
+6. a anotação é uma referência de tipo simples cujo binding local foi
+   **importado** com o nome exportado `McpToolDefinition`;
+7. esse nome **não é sombreado** por declaração local de tipo entre o uso e a
+   raiz do arquivo — `type`/`interface`/`class`/`enum`/`namespace` no bloco ou no
+   módulo, ou type parameter de função/classe/interface/alias envolvente.
+   Declaração **depois** do uso conta: o `tsc` enxerga o nome no bloco inteiro;
+8. o módulo do import, resolvido a partir do arquivo de origem, é
+   `<repo>/lib/mcp/types` — comparação de caminho normalizado, e a **caixa** é
+   decidida pelo sistema de arquivos: exata sempre vale; variante só em caixa
+   entra no Windows (FS case-insensitive) e é **recusada** no Linux e no macOS
+   (no macOS sem presumir a configuração do volume — APFS costuma ser
+   case-insensitive, mas pode ser case-sensitive).
+
+O que a regra **recusa**, por construção e com controle próprio: `interface`/
+`type` local homônimo no topo do arquivo (N1/N2), homônimo importado de outro
+módulo (N3), homônimo em escopo interno que sombreia o import — inclusive o caso
+**compilável** com `SupabaseClient` de sessão (S2–S7) —, `ctx` no primeiro
+parâmetro (N4), segundo parâmetro anotado com outro tipo (N5), objeto sem
+anotação na variável (N6), propriedade com nome diferente de `handler` (N7) e
+import cujo caminho não resolve no módulo real, inclusive caminho que difere só
+na caixa em Linux/macOS (E2).
+
+### 9.3 Testes (escritos antes da regra)
+
+Acrescentados em `tests/unit/admin-client-exige-filtro-de-tenant.test.ts`, no
+bloco `controles da régua: o ctx do handler MCP`, com `fileName` sintético
+**absoluto** em `<repo>/lib/mcp/tools/controle.ts` para que `../types` resolva no
+arquivo real do repo:
+
+| Controle | Forma | Antes | Depois |
+|---|---|---|---|
+| A | `import ... from "../types"` | ❌ 0 cadeias | ✅ 1, R3 |
+| B | idem + `.schema("public")` | ❌ 0 | ✅ 1, R3 |
+| C | `McpToolDefinition as Tool` | ❌ 0 | ✅ 1, R3 |
+| D | `import ... from "@/lib/mcp/types"` | ❌ 0 | ✅ 1, R3 |
+| N1 | `interface` local homônima | ✅ 0 | ✅ 0 |
+| N2 | `type` local homônimo | ✅ 0 | ✅ 0 |
+| N3 | homônimo de `./outro-modulo` | ✅ 0 | ✅ 0 |
+| N4 | `ctx` no primeiro parâmetro | ✅ 0 | ✅ 0 |
+| N5 | `ctx: { supabase: SupabaseClient }` | ✅ 0 | ✅ 0 |
+| N6 | objeto sem anotação na variável | ✅ 0 | ✅ 0 |
+| N7 | propriedade `executar` | ✅ 0 | ✅ 0 |
+
+A auditoria da etapa 2 achou dois furos na primeira versão da regra (10/12) e os
+controles abaixo passaram a fixá-los. O "antes" de S2–S5 e das variantes de caixa
+foi **medido** com a regra anterior pelo script de auditoria (1 cadeia aceita em
+cada); S6/S7 não foram medidos antes, mas a consulta antiga era só o nome no mapa
+de imports — os dois seriam aceitos (**INFERIDO** no "antes", medido no "depois").
+
+| Controle | Forma | Antes | Depois |
+|---|---|---|---|
+| S1 | import real + outro tipo local (nome diferente) | ✅ 1 | ✅ 1 |
+| S2 | `type` homônimo dentro de função | ❌ 1 aceita | ✅ 0 |
+| S3 | `interface` homônima dentro de bloco | ❌ 1 aceita | ✅ 0 |
+| S4 | sombra declarada DEPOIS do uso | ❌ 1 aceita | ✅ 0 |
+| S5 | sombra **compilável** (`ctx: { supabase: SupabaseClient }`) | ❌ 1 aceita | ✅ 0 |
+| S6 | type parameter homônimo de função envolvente | (INFERIDO 1) | ✅ 0 |
+| S7 | `class`/`enum`/`namespace` homônimos em bloco | (INFERIDO 1) | ✅ 0 |
+| E1 | caixa EXATA (`../types`, `@/lib/mcp/types`) | ✅ 1 | ✅ 1 |
+| E2 | variante só em caixa (`../TYPES`, `@/lib/mcp/TYPES`) | ❌ 1 em todo sistema | Linux 0, macOS 0, Windows 1 |
+
+A não vacuidade foi medida fora do vitest: cada fonte S/E tem a cadeia
+`.from("coisas")` no AST (S7a tem duas, uma na classe), e o resultado acima é
+decisão da regra — não ausência de dado. E2 troca `process.platform` durante a
+chamada e restaura no mesmo passo, então o mesmo teste roda igual em qualquer SO
+do CI.
+
+Os sete negativos N1–N7 foram provados **não vácuos** fora do vitest: cada fonte
+tem 1 cadeia `.from("coisas")` no AST e 0 aceitas pela regra. As fontes A–D também
+foram diagnosticadas: 0 erros de sintaxe, binding importado lido com o nome
+exportado correto, cadeia presente no AST e `ehReceptorAdmin` devolvendo `false`
+antes da regra.
+
+Resultado das suítes nesta etapa (depois da correção):
+
+| Suíte | Resultado |
+|---|---|
+| `tests/unit/admin-client-exige-filtro-de-tenant.test.ts` | 33/33 (13 preexistentes + 11 A–D/N1–N7 + 9 S/E) |
+| `tests/unit/escrita-em-organizations-usa-cliente-admin.test.ts` | 6/6 |
+| `tests/unit/superficie-do-cliente-admin-no-mcp.test.ts` | 7/7 |
+
+### 9.4 Censo na árvore atual (10/12, HEAD `7bf2aa6e2`)
+
+O número de handlers do §2 era do HEAD antigo; hoje a árvore tem 108.
+
+| Medida | Valor |
+|---|---|
+| arquivos varridos (`app`/`lib`/`workers`) | 3.680 |
+| tabelas tenant-aware (baseline + migrations) | 241 |
+| propriedades `handler` com arrow/function | 108 |
+| └ segundo parâmetro inferido (o alvo) | 102 |
+| └ segundo parâmetro anotado (`ctx: McpContext`) | 3 |
+| └ sem segundo parâmetro | 3 |
+| └ fora de variável anotada | 4 |
+| `ctx.supabase` reconhecidas **antes** (só anotadas) | 27 |
+| `ctx.supabase` reconhecidas **só pela regra nova** | 34 |
+| `ctx.supabase` reconhecidas **depois** | **61** |
+
+As 34 novas passam R1/R2/R3 hoje — nenhuma exceção nova. O piso de vacuidade do
+teste subiu de `> 20` para `>= 60` **depois** deste censo, não por estimativa.
+Reconferido depois da correção de sombreamento/caixa (10/12): continua **61**
+(241 tabelas, 3.680 arquivos) — a correção só recusa, nunca acrescenta, e nenhum
+arquivo real tem sombra ou variante de caixa.
+
+### 9.5 Limitações conhecidas (medidas, não presumidas)
+
+Continuam fora da varredura, cada uma com 0 cadeias medidas em 10/12:
+
+- `satisfies McpToolDefinition` / `as McpToolDefinition` (não há anotação na
+  variável);
+- anotação qualificada (`mcp.McpToolDefinition`);
+- tipo re-exportado por outro módulo (o caminho resolve no re-exportador, não em
+  `lib/mcp/types`);
+- import default;
+- `ctx["supabase"]`;
+- `const { supabase } = ctx`;
+- alias `const db = ctx.supabase` seguido de `db.from(...)` — caso real em
+  `lib/mcp/tools/receitas-externas.ts` (hoje filtra a organização, mas não é
+  medido);
+- import com **extensão explícita** (`../types.ts`, `../types.js`): medido 0 — o
+  caminho resolvido carrega a extensão e não fecha com `<repo>/lib/mcp/types`.
+  Nenhum arquivo do repo importa assim hoje, e o erro é para o lado da cerca
+  (acusar), não do vazamento.
+
+Fechar essas formas exigiria TypeChecker no caminho principal, recusado no §3.
+
+### 9.6 O que ainda falta
+
+1. **Prova de mutação real pelo vitest** (a pendência do §2): remover
+   `.eq("organization_id", …)` de `crmGetAiAgentVersion`
+   (`lib/mcp/tools/agentes.ts`) numa cópia temporária, rodar o arquivo de teste e
+   confirmar que R3 reprova apontando `ai_agent_versions`; restaurar no mesmo
+   passo. **Não executada nesta etapa, por decisão.**
+2. Suítes amplas: `pnpm test:unit` inteiro, `pnpm typecheck`, `pnpm lint` e
+   `pnpm cercas` (nesta etapa rodaram só os três arquivos autorizados, para medir
+   a regra).
+3. Commit/PR: nada foi comitado nem empurrado. O fragmento de release
+   (`.changes/`) não foi criado — a mudança é só de teste.
