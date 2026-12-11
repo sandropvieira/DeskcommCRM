@@ -11,6 +11,7 @@ import { CAMPOS_DE_ETIQUETA_GOOGLE_ADS, ROTULOS_DE_ETIQUETA_GOOGLE_ADS } from "@
 import type { DadosDaCaixa, ExtrasDaTela, TipoDeCaixa } from "@/lib/automation/desenho-da-regra";
 import { camposDoFunil } from "@/lib/leads/campos-do-funil";
 import { cn } from "@/lib/utils";
+import { iconeNoChip, selecaoNoCanvas } from "@/lib/visual/painel-canvas";
 import { useT } from "@/hooks/i18n/useT";
 import { useAgentsList } from "@/hooks/ai/useAgents";
 import type { FollowupFlowPointerRow } from "@/hooks/followup/useFollowupFlows";
@@ -193,6 +194,9 @@ function DescricaoDaAcao({ tipo, config }: { tipo: string; config: Record<string
     // #3727 — sem caso, a caixa cairia no `tipo` cru (« set_lead_date_field »).
     case "set_lead_date_field":
       return <DescricaoDaDataDoAtendimento config={config} />;
+    // #5619 — sem caso, a caixa diria « archive_conversation » cru.
+    case "archive_conversation":
+      return <>{t("Conversa do cliente vai para Arquivadas")}</>;
     // #3881 — mesmo defeito: sem caso, a caixa dizia « define_sector ».
     case "define_sector":
       return <DescricaoDoSetor config={config} />;
@@ -292,7 +296,7 @@ export function CaixaDaAutomacao({ id, data, selected }: NodeProps<NoDaAutomacao
       className={cn(
         "w-56 rounded-md border border-l-4 border-border bg-surface shadow-sm transition-shadow",
         visual.borderClassName,
-        selected && "ring-2 ring-accent-500 ring-offset-1 ring-offset-bg",
+        selected && selecaoNoCanvas,
         temProblema && "border-error ring-2 ring-error ring-offset-1 ring-offset-bg",
       )}
       data-testid={`caixa-${id}`}
@@ -300,7 +304,7 @@ export function CaixaDaAutomacao({ id, data, selected }: NodeProps<NoDaAutomacao
     >
       {data.kind !== "gatilho" && <Handle type="target" position={Position.Top} />}
       <div className="flex items-start gap-2 px-3 py-2">
-        <span className={cn("mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full", visual.chipClassName)}>
+        <span className={cn("mt-0.5", iconeNoChip, visual.chipClassName)}>
           <Icone size={14} aria-hidden />
         </span>
         <div className="min-w-0 flex-1">
