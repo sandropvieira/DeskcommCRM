@@ -40,7 +40,8 @@ vi.mock("@/lib/api/auth-dual", () => ({
   tetoDeEscritaDoToken: vi.fn(async () => null),
 }));
 vi.mock("@/lib/audit", () => ({ audit: vi.fn(async () => undefined) }));
-vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({}) }));
+const servico = vi.hoisted(() => ({ from: (_tabela: never): unknown => undefined }));
+vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => servico }));
 vi.mock("@/lib/atendimento/setor-da-conversa", () => ({
   limparSetorDaIaNaDevolucao: vi.fn(async () => ({ limpou: true, motivo: null })),
 }));
@@ -148,6 +149,17 @@ function banco(estado: Estado) {
       return chain;
     },
     rpc: async (fn: string, args: Linha) => {
+      if (fn === "fn_conversation_patch") {
+        // A marca da retomada é gravada por chave (#6117): o dublê mergeia como a função.
+        const conv = estado.tabelas.conversations.find(
+          (c) => c.id === args.p_conversation_id && c.organization_id === args.p_organization_id,
+        );
+        if (!conv) return { data: null, error: null };
+        const metadata: Linha = { ...((conv.metadata as Linha | undefined) ?? {}), ...(args.p_metadata_set as Linha) };
+        for (const chave of args.p_metadata_remove as string[]) delete metadata[chave];
+        conv.metadata = metadata;
+        return { data: { ...conv }, error: null };
+      }
       if (fn === "fn_conversation_assign") {
         const conv = estado.tabelas.conversations.find(
           (c) => c.id === args.p_conversation_id && c.organization_id === args.p_organization_id,
@@ -166,6 +178,7 @@ function banco(estado: Estado) {
       return { data: null, error: null };
     },
   };
+  servico.from = cliente.from;
   return { cliente: cliente as unknown as SupabaseClient, estado };
 }
 

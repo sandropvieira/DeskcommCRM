@@ -850,6 +850,16 @@ export const NAV_CATALOG = [
   {
     // Módulo opcional (ADR-0002, #4227): a porta só existe depois que o dono da
     // instalação instala `amigo` em `/admin/modulos`. Mesmo filtro de cadências.
+    href: "/app/integrations/feegow",
+    label: "Feegow",
+    description: "Configure a agenda da clínica e confira as consultas solicitadas.",
+    icon: "CalendarBlank",
+    group: "crm",
+    section: "O dia a dia da venda",
+    minRole: "manager",
+    modulo: "feegow",
+  },
+  {
     href: "/app/integrations/amigo",
     label: "Amigo",
     description: "Ligue a agenda ao sistema de clínicas Amigo: pacientes, convênios e consultas.",
@@ -884,6 +894,34 @@ export const NAV_CATALOG = [
     //
     // ⚠️ O grupo "canais" não tem hub, então o ⌘K passa a ser a ÚNICA porta
     // navegável. Para voltar a mostrá-la, basta devolver `sidebar: true`.
+  },
+  {
+    // #5315: a porta da integração com a Loja Integrada. Porta de módulo mora
+    // em HUB (`tests/unit/porta-do-modulo-ligado.test.tsx`): o grupo "canais"
+    // não tem hub, então ela entra no hub do CRM, onde os pedidos aparecem.
+    // Desligada (o padrão), some do hub e do ⌘K; ligada, aparece nos dois.
+    href: "/app/integrations/loja-integrada",
+    label: "Loja Integrada",
+    description:
+      "Conecte a Loja Integrada para os pedidos da loja virarem pedidos no CRM.",
+    icon: "Storefront",
+    group: "crm",
+    section: "O dia a dia da venda",
+    // A tela não filtra por papel, mas a Server Action de salvar exige admin —
+    // mostrar a um viewer seria oferecer um botão morto.
+    minRole: "admin",
+    // SEM `sidebar`: quem usa abre pelo hub ou pelo ⌘K; não ocupa linha do menu.
+    modulo: "loja_integrada",
+  },
+  {
+    href: "/app/integrations/yampi",
+    label: "Yampi",
+    description: "Conector nativo de checkout Yampi (pedidos, PIX pendente, rastreio e carrinho abandonado).",
+    icon: "Storefront",
+    group: "organizacao",
+    section: "Sua empresa",
+    minRole: "admin",
+    modulo: "yampi",
   },
   {
     href: "/app/webhooks",
@@ -957,6 +995,44 @@ export const NAV_CATALOG = [
     modulo: "cadencias",
   },
   {
+    // Módulo opcional de TABELA (ADR-0002) + chave da empresa: a porta só existe
+    // com `hotelaria` instalado E ligado nesta empresa (capacidade `hotelaria`).
+    // O painel do dia (T7): quem atende vê quem chega, quem está e quem sai.
+    href: "/app/hotelaria",
+    label: "Hotelaria",
+    description: "O painel do dia: quem chega, quem está hospedado e quem sai em cada hotel.",
+    icon: "Buildings",
+    group: "crm",
+    section: "O dia a dia da venda",
+    minRole: "agent",
+    modulo: "hotelaria",
+    capacidade: "hotelaria",
+  },
+  {
+    // A configuração dos hotéis (T6): gerente, com a mesma porta do painel.
+    href: "/app/hotelaria/hoteis",
+    label: "Hotéis",
+    description: "Os hotéis da rede, a conexão com o sistema de cada um e o tradutor de reservas.",
+    icon: "Buildings",
+    group: "crm",
+    section: "O dia a dia da venda",
+    minRole: "manager",
+    modulo: "hotelaria",
+    capacidade: "hotelaria",
+  },
+  {
+    // SEM `capacidade`: é por aqui que a empresa liga a hotelaria (molde das
+    // duas entradas de cadências).
+    href: "/app/settings/hotelaria",
+    label: "Configurar hotelaria",
+    description: "Ativar a hotelaria nesta empresa.",
+    icon: "Buildings",
+    group: "organizacao",
+    section: "Sua empresa",
+    minRole: "admin",
+    modulo: "hotelaria",
+  },
+  {
     // A MESA DE INTERRUPTORES DA EMPRESA (#5178). Sem `modulo` e sem
     // `capacidade` de propósito: a tela que desliga um módulo não pode
     // desaparecer quando ele está desligado — seria o cadeado dentro do cofre.
@@ -986,13 +1062,13 @@ export const NAV_CATALOG = [
     // ── O PAINEL DE VENDAS ─────────────────────────────────────
     //
     // "Quanto vendi" numa tela só: cartões de Vendas, Valor vendido, Ticket
-    // médio e Conversão, o gráfico do período e a lista das vendas por funil e
+    // médio e Taxa de fechamento, o gráfico do período e a lista das vendas por funil e
     // tag. Fonte: os negócios GANHOS (`lib/relatorios/painel-de-vendas.ts`).
     // SÓ NO HUB ("Ver tudo em Análise") e no ⌘K: o menu lateral está no teto
     // medido de 15 itens (`tests/unit/interface-por-empresa.test.ts`).
     href: "/app/vendas",
     label: "Vendas",
-    description: "Quanto você vendeu, o ticket médio e a conversão, com o gráfico do período.",
+    description: "Quanto você vendeu, o ticket médio e a taxa de fechamento, com o gráfico do período.",
     icon: "CurrencyDollar",
     group: "analise",
     section: "Os números do período",
@@ -1175,8 +1251,9 @@ export const NAV_CATALOG = [
   },
   {
     href: "/app/settings/aplicativo",
-    label: "App no celular",
-    description: "Instale o sistema na tela de início do celular e receba os avisos.",
+    label: "Instalar o aplicativo",
+    description:
+      "Instale o sistema como aplicativo, no celular ou no computador, e receba os avisos.",
     icon: "DeviceMobile",
     group: "organizacao",
     section: "Sua conta",
@@ -1231,7 +1308,8 @@ export const NAV_CATALOG = [
     // configuração tem superfície" (docs/doctrine/restricao-de-canal.md).
     href: "/app/settings/automacoes",
     label: "Automações",
-    description: "O freio único do passo em que a IA escolhe entre as opções de uma regra, para a empresa inteira.",
+    description:
+      "As chaves da empresa que decidem quando a IA consulta o modelo: a decisão em regras e a nota das conversas da equipe.",
     icon: "FlowArrow",
     group: "organizacao",
     section: "Sua empresa",

@@ -6,7 +6,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { randomUUID } from "node:crypto";
 import type { Json } from "@/lib/database.types";
 import { AUTORIDADE_LOCAL, RECUSA_DE_AUTORIDADE_EXTERNA, RECUSA_DE_TIPO_EXTERNO } from "@/lib/agenda/autoridade";
-import { agendaAuthority, changeAmigoAppointment, createAmigoAppointment, type AmigoBookingContext } from "@/lib/amigo/agenda";
+import { agendaAuthority, FEEGOW_AGENDA_PATH, FEEGOW_CONTEXT_REQUIRED, changeAmigoAppointment, createAmigoAppointment, type AmigoBookingContext } from "@/lib/amigo/agenda";
 import { moduloLigado } from "@/lib/instalacao/modulos";
 /**
  * A REGRA de marcar, remarcar e cancelar — fora da rota, de propósito.
@@ -73,11 +73,12 @@ import {
   NOME_GENERICO_DO_TIPO,
   VINCULO_DE_AGENDAMENTO,
 } from "@/lib/agenda/tipos";
-import { ApiError } from "@/lib/api/types";
+import { ApiError, FalhaExplicada } from "@/lib/api/types";
 import { comIdempotencia, hashDoCorpo } from "@/lib/api/idempotency";
 import type { Actor, HandlerCtx } from "@/lib/api/handlers/types";
 import { audit } from "@/lib/audit";
 import { roleAtLeast } from "@/lib/auth/types";
+import { contatoEhPessoal } from "@/lib/inbox/contato-e-pessoal";
 import { resolveActiveLeadForContact, type LeadCandidate } from "@/lib/leads/active-lead";
 import { emitLeadActivity } from "@/lib/leads/activity-emitter";
 import { registraFalhaDeAtividade } from "@/lib/leads/activity-write-failure";
@@ -196,6 +197,7 @@ const CODIGO_DA_RECUSA = {
   tipo_desativado: { status: 422, code: "agenda_tipo_desativado" },
   tipo_de_sistema_externo: { status: 422, code: "agenda_tipo_de_sistema_externo" },
   amigo_context_required: { status: 422, code: "agenda_amigo_context_required" },
+  feegow_context_required: { status: 422, code: "agenda_feegow_context_required" },
   sem_responsavel: { status: 422, code: "agenda_sem_responsavel" },
   jornada_mal_configurada: { status: 422, code: "agenda_disponibilidade_invalida" },
   erro_interno: { status: 500, code: "internal_error" },
@@ -485,6 +487,15 @@ export async function marcarAgendamentoHandler(
   // marcar é marcar lá (etapa 2 do #4227). `agendaAuthority` devolve `local`
   // com o módulo desligado, e então nada abaixo muda.
   const autoridade = await agendaAuthority(supabase, ctx.organization_id);
+  if (autoridade.provider === "feegow") {
+    throw new ApiError(
+      422,
+      "agenda_feegow_context_required",
+      { provider: "feegow", path: FEEGOW_AGENDA_PATH },
+      ctx.requestId,
+      FEEGOW_CONTEXT_REQUIRED,
+    );
+  }
   if (autoridade.provider === "amigo" && autoridade.connection) {
     await guardServiceEffect();
     return createAmigoAppointment(supabase, ctx, input, autoridade.connection);
@@ -1251,7 +1262,7 @@ async function executarAlteracaoDeAgendamento(
       .eq("appointment_id", input.id);
     // A alteração já foi gravada: não há estado real a devolver, então 500 nomeado.
     if (erroDepois) {
-      throw new ApiError(500, "internal_error", undefined, ctx.requestId,
+      throw new FalhaExplicada(500, "internal_error", undefined, ctx.requestId,
         "A alteração foi salva, mas não foi possível reler os responsáveis. Consulte o compromisso.");
     }
     responsaveisDepois = ((depois ?? []) as Array<{ user_id: string }>).map((m) => m.user_id);
@@ -1401,7 +1412,7 @@ async function exigeAgendamento(
 ): Promise<Record<string, unknown>> {
   const { data, error } = await supabase
     .from("calendar_appointments")
-    .select([...new Set([...colunas, "service_occurrence_id", "service_block", "authority", "external_status", "external_connection_id"])].join(", "))
+    .select([...new Set([...colunas, "contact_id", "service_occurrence_id", "service_block", "authority", "external_status", "external_connection_id"])].join(", "))
     .eq("organization_id", ctx.organization_id)
     .eq("id", id)
     .maybeSingle();
@@ -1410,6 +1421,14 @@ async function exigeAgendamento(
     throw new ApiError(404, "not_found", undefined, ctx.requestId, "Agendamento não encontrado.");
   }
   const row = data as unknown as Record<string, unknown>;
+  // Compromisso de contato pessoal: quem não é pessoa recebe a resposta de compromisso inexistente.
+  if (
+    ctx.actor.type !== "user" &&
+    typeof row.contact_id === "string" &&
+    (await contatoEhPessoal(supabase, ctx.organization_id, row.contact_id))
+  ) {
+    throw new ApiError(404, "not_found", undefined, ctx.requestId, "Agendamento não encontrado.");
+  }
   if (row.service_block) throw new ApiError(403, "forbidden", undefined, ctx.requestId, "Gerencie este bloqueio em Configurações da Agenda, com seu alcance explícito.");
   // Autoridade de fora (migration 9392): a linha daqui é espelho, e remarcar ou
   // cancelar por aqui divergiria do sistema que manda. Com o módulo `amigo`

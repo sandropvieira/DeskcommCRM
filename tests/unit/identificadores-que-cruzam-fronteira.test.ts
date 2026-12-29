@@ -192,6 +192,11 @@ const SITES: { arquivo: string; fronteira: string; papel?: "gerador" | "validado
   // Org e uuid nossos — o nome do arquivo que o operador escolheu nunca entra na
   // chave, e a extensão vem da assinatura dos bytes, não do nome.
   { arquivo: "app/api/v1/contacts/[id]/avatar/route.ts", fronteira: "storage.chave-de-objeto" },
+  // #6002: a foto de perfil que a própria pessoa envia. A chave é
+  // `perfil/<user_id>/<uuid>`, sem extensão — o `user_id` vem da SESSÃO (nunca
+  // do corpo) e o uuid é gerado aqui; o tipo sai da assinatura dos bytes
+  // (png/jpeg/webp), não do `content-type` nem do nome que o navegador mandou.
+  { arquivo: "app/api/v1/profile/avatar/route.ts", fronteira: "storage.chave-de-objeto" },
   // #3635: o upload do cabeçalho saiu da rota do parceiro para `lib/` quando o
   // canal oficial direto passou a gerenciar modelo pela tela — a lógica é a
   // mesma, e as duas rotas (`partner/templates/media` e `templates/media`) são só
@@ -260,6 +265,8 @@ const SITES: { arquivo: string; fronteira: string; papel?: "gerador" | "validado
   { arquivo: "hooks/contacts/useSyncPhoneContacts.ts", fronteira: "api.idempotency-key", papel: "gerador" },
   { arquivo: "lib/api/client.ts", fronteira: "api.idempotency-key", papel: "gerador" },
   { arquivo: "lib/api/idempotency.ts", fronteira: "api.idempotency-key", papel: "validador" },
+  // A revisão exige um UUID e repassa a mesma chave à criação nativa de tarefa.
+  { arquivo: "app/api/v1/assistente-gerencial/tarefa/route.ts", fronteira: "api.idempotency-key", papel: "validador" },
   { arquivo: "lib/extensions/http.ts", fronteira: "api.idempotency-key", papel: "validador" },
   { arquivo: "app/api/v1/agencia/clientes/route.ts", fronteira: "api.idempotency-key", papel: "validador" },
   { arquivo: "app/api/v1/admin/tenants/route.ts", fronteira: "api.idempotency-key", papel: "validador" },

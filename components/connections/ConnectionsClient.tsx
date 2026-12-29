@@ -28,7 +28,7 @@ import type { ChannelProvider } from "@/lib/channels/capabilities";
 import { usePacingKnobs } from "@/hooks/channels/usePacingKnobs";
 import { AntiBanSheet } from "./AntiBanSheet";
 import { GruposSheet } from "./GruposSheet";
-import { PairingOptions } from "./PairingOptions";
+import { CodigoVencido, PairingOptions } from "./PairingOptions";
 import { ChannelAcervo } from "./ChannelAcervo";
 import { ProxyDoNumero } from "./ProxyDoNumero";
 import { ProxyPadraoDaEmpresa } from "./ProxyPadraoDaEmpresa";
@@ -66,9 +66,13 @@ import { canalDesativado } from "@/lib/channels/desativado";
 import { lerEstadoDoCanal } from "@/lib/channels/estado";
 import { fonteDeTemplates } from "@/lib/channels/templates-fonte";
 import { useT } from "@/hooks/i18n/useT";
+import type { AceiteDoRiscoNoQrNaTela } from "@/lib/instalacao/aceite-do-risco-no-qr";
 import { AgendaDePausa } from "@/components/connections/AgendaDePausa";
 import { RenomearConexao } from "./RenomearConexao";
 import { DefeitoDoNumero, numeroComDefeito } from "./DefeitoDoNumero";
+import { DialogoDeNumeroRestrito } from "./DialogoDeNumeroRestrito";
+import { ConfirmarPausaDoCanal } from "./ConfirmarPausaDoCanal";
+import { CODIGO_NUMERO_RESTRITO } from "@/lib/channels/restricao-na-reconexao";
 
 type Variant = "success" | "warning" | "error" | "neutral";
 
@@ -107,6 +111,35 @@ function mostrarErroDeConexao(
     return;
   }
   toast.error(errMsg(err, fallback, t));
+}
+
+/**
+ * A chamada de reconexão, com ou sem a confirmação de número restrito (#5892).
+ *
+ * Vive fora do componente porque a confirmação do diálogo precisa dela: um
+ * `useCallback` que chamasse a si mesmo para repetir com `confirmar_restrito`
+ * cai no `react-hooks/immutability`, e a recursão não é necessária — é a mesma
+ * rota, com um campo a mais no corpo.
+ */
+async function reconectarCanal(id: string, confirmouRestricao: boolean): Promise<void> {
+  await apiClient.post(
+    `/api/v1/channel-sessions/${id}/reconnect`,
+    confirmouRestricao ? { confirmar_restrito: true } : {},
+  );
+}
+
+/**
+ * «Este erro é a recusa de reconectar um número restrito?» — e, se for, o prazo
+ * que ela trouxe (#5892).
+ *
+ * A decisão é pelo `code`, nunca pelo texto: a mensagem chega traduzida pelo
+ * idioma do operador. `ate` é o que a rota sabe; `null` é "não medido" e o
+ * diálogo simplesmente não mostra data.
+ */
+function restricaoDoErro(err: unknown): { ate: string | null } | null {
+  if (!(err instanceof ApiError) || err.code !== CODIGO_NUMERO_RESTRITO) return null;
+  const ate = err.details?.ate;
+  return { ate: typeof ate === "string" ? ate : null };
 }
 
 /**
@@ -234,8 +267,10 @@ export function ConnectionsClient({
   wahaConfigured,
   qrInicial,
   aoFecharQrInicial,
+  aceiteDoRiscoNoQr,
 }: {
   wahaConfigured: boolean;
+  aceiteDoRiscoNoQr?: AceiteDoRiscoNoQrNaTela;
   /**
    * Sessão que chega pedindo QR pela URL (`/app/connections?qr=<id>`), vinda da
    * faixa de conexão caída. Abre o diálogo de pareamento direto, sem passar
@@ -282,6 +317,14 @@ export function ConnectionsClient({
   const [antiBanId, setAntiBanId] = useState<string | null>(null);
   const [gruposId, setGruposId] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<ChannelSession | null>(null);
+  /** Canal esperando a confirmação de pausa (#6217). Retomar não passa por aqui. */
+  const [pausaParaConfirmar, setPausaParaConfirmar] = useState<ChannelSession | null>(null);
+  /** Recusa por número restrito (#5892): o que a rota disse e o que confirmar refaz. */
+  const [restricaoPendente, setRestricaoPendente] = useState<{
+    ate: string | null;
+    confirmar: () => Promise<void>;
+  } | null>(null);
+  const [confirmandoRestricao, setConfirmandoRestricao] = useState(false);
   const pacingItems = usePacingKnobs().data?.items ?? [];
 
   // A mesma lista que a tela desenha é a que a ação em lote comanda: filtrar
@@ -353,14 +396,32 @@ export function ConnectionsClient({
   // ninguém pegar o celular. O modo que DESCARTA a credencial custa um
   // reescaneamento e por isso não é oferecido aqui — ele mora em `forcePair`, na
   // tela do QR, que só aparece depois que o modo suave falhou.
+  //
+  // Número restrito (#5892) muda o desfecho ANTES de tocar o transporte: a rota
+  // responde 409 `numero_restrito`, e a tela abre o diálogo em vez do toast. Só
+  // «Reconectar mesmo assim» repete a chamada com `confirmar_restrito: true`.
   const handleReconnect = useCallback(
-    async (c: ChannelSession) => {
+    async (c: ChannelSession, confirmouRestricao = false) => {
       setBusyId(c.id);
       try {
-        await apiClient.post(`/api/v1/channel-sessions/${c.id}/reconnect`, {});
+        await reconectarCanal(c.id, confirmouRestricao);
         invalidate();
         setQr({ sessionId: c.id, title: `${t("Reconectar")} ${channelLabel(c, t)}` });
       } catch (err) {
+        const restricao = restricaoDoErro(err);
+        // Confirmou e a rota recusou de novo (instalação antiga, corrida com a
+        // sonda): não reabre o diálogo — o toast diz o que houve.
+        if (restricao && !confirmouRestricao) {
+          setRestricaoPendente({
+            ate: restricao.ate,
+            confirmar: async () => {
+              await reconectarCanal(c.id, true);
+              invalidate();
+              setQr({ sessionId: c.id, title: `${t("Reconectar")} ${channelLabel(c, t)}` });
+            },
+          });
+          return;
+        }
         mostrarErroDeConexao(err, "Não foi possível reconectar.", t);
       } finally {
         setBusyId(null);
@@ -369,12 +430,46 @@ export function ConnectionsClient({
     [invalidate, t],
   );
 
+  /**
+   * «Reconectar mesmo assim»: repete a ação recusada com `confirmar_restrito`.
+   * O diálogo fecha em qualquer desfecho — o erro volta pelo toast, não por um
+   * segundo diálogo.
+   */
+  const confirmarRestricao = useCallback(async () => {
+    if (!restricaoPendente) return;
+    setConfirmandoRestricao(true);
+    try {
+      await restricaoPendente.confirmar();
+      setRestricaoPendente(null);
+    } catch (err) {
+      setRestricaoPendente(null);
+      mostrarErroDeConexao(err, "Não foi possível reconectar.", t);
+    } finally {
+      setConfirmandoRestricao(false);
+    }
+  }, [restricaoPendente, t]);
+
   const forcePair = useCallback(
     async (sessionId: string) => {
       await apiClient.post(`/api/v1/channel-sessions/${sessionId}/reconnect`, { force: true });
       invalidate();
     },
     [invalidate],
+  );
+
+  // Outro código para quem deixou o anterior vencer. O intento vencido de quem nunca
+  // pareou já foi ARQUIVADO (#3416) e reconectar um arquivado é recusado (409): ali
+  // o caminho é começar uma conexão nova, no mesmo diálogo.
+  const gerarOutroCodigo = useCallback(
+    async (sessionId: string) => {
+      try {
+        await forcePair(sessionId);
+      } catch (err) {
+        if (!(err instanceof ApiError) || err.code !== "channel_archived") throw err;
+        await handleConnectNew();
+      }
+    },
+    [forcePair, handleConnectNew],
   );
 
   // Gera um QR NOVO para um número que NUNCA foi pareado. O caminho suave
@@ -810,7 +905,9 @@ export function ConnectionsClient({
                         ? `${t("Retomar")} ${channelLabel(c, t)}`
                         : `${t("Pausar")} ${channelLabel(c, t)}`
                     }
-                    onClick={() => void handleToggleDisabled(c)}
+                    onClick={() =>
+                      pausado ? void handleToggleDisabled(c) : setPausaParaConfirmar(c)
+                    }
                   >
                     {busyId === c.id ? (
                       <CircleNotch size={14} className="animate-spin" aria-hidden />
@@ -873,16 +970,39 @@ export function ConnectionsClient({
         />
       )}
 
+      {pausaParaConfirmar && (
+        <ConfirmarPausaDoCanal
+          aberto
+          nomeDoCanal={channelLabel(pausaParaConfirmar, t)}
+          ocupado={busyId === pausaParaConfirmar.id}
+          onCancelar={() => setPausaParaConfirmar(null)}
+          onConfirmar={() => {
+            const alvo = pausaParaConfirmar;
+            setPausaParaConfirmar(null);
+            void handleToggleDisabled(alvo);
+          }}
+        />
+      )}
+
       {qr && (
         <QrDialog
           sessionId={qr.sessionId}
           title={qr.title}
           wahaConfigured={wahaConfigured}
+          aceiteDoRiscoNoQr={aceiteDoRiscoNoQr}
           onClose={fecharQr}
           onConnected={handleConnected}
-          onForcePair={forcePair}
+          onForcePair={gerarOutroCodigo}
         />
       )}
+
+      <DialogoDeNumeroRestrito
+        aberto={restricaoPendente !== null}
+        ate={restricaoPendente?.ate ?? null}
+        ocupado={confirmandoRestricao}
+        onEsperar={() => setRestricaoPendente(null)}
+        onConfirmar={() => void confirmarRestricao()}
+      />
     </div>
   );
 }
@@ -1056,10 +1176,30 @@ function ExcluirCanalDialog({
   );
 }
 
+/**
+ * Quanto a janela do QR espera a sessão sair de STARTING antes de oferecer a
+ * saída forçada. Curto de propósito: o start normal costuma virar
+ * SCAN_QR_CODE em poucos segundos, e um número já pareado pode ficar parado em
+ * STARTING sem nunca sair de lá — esperar mais só deixa o operador olhando um
+ * spinner sem ter o que clicar.
+ */
+const PRAZO_DO_START_MS = 30_000;
+
+/** Status em que a janela do QR ainda não tem nada a mostrar além do spinner. */
+function aguardandoStart(status: string): boolean {
+  return (
+    status !== "SCAN_QR_CODE" &&
+    status !== "WORKING" &&
+    status !== "FAILED" &&
+    status !== "STOPPED"
+  );
+}
+
 function QrDialog({
   sessionId,
   title,
   wahaConfigured,
+  aceiteDoRiscoNoQr,
   onClose,
   onConnected,
   onForcePair,
@@ -1067,6 +1207,7 @@ function QrDialog({
   sessionId: string;
   title: string;
   wahaConfigured: boolean;
+  aceiteDoRiscoNoQr?: AceiteDoRiscoNoQrNaTela;
   onClose: () => void;
   onConnected: () => void;
   onForcePair: (sessionId: string) => Promise<void>;
@@ -1075,7 +1216,29 @@ function QrDialog({
   const [status, setStatus] = useState<string>("STARTING");
   const [tick, setTick] = useState(0);
   const [pairing, setPairing] = useState(false);
+  const [tentativa, setTentativa] = useState(0);
+  const [chaveEstourada, setChaveEstourada] = useState<string | null>(null);
+  // A confirmação vale para a espera em que foi pedida: com a mesma chave do
+  // prazo, ela some sozinha quando o status muda ou outra tentativa começa.
+  const [chaveConfirmando, setChaveConfirmando] = useState<string | null>(null);
+  const [mostrouCodigo, setMostrouCodigo] = useState(false);
+  const [telefone, setTelefone] = useState("");
   const done = useRef(false);
+
+  // O prazo é por espera, não por visita à janela: a chave muda quando o status
+  // muda ou quando o botão força outra tentativa, então o estado «estourou» se
+  // reinicia sozinho sem um setState síncrono dentro do efeito. `tentativa`
+  // existe porque no caminho de STARTING o status não muda ao clicar — sem ela
+  // o prazo velho continuaria estourado e a saída apareceria na hora, colada no
+  // spinner da nova tentativa.
+  const chaveDaEspera = `${status}:${tentativa}`;
+  const estourou = aguardandoStart(status) && chaveEstourada === chaveDaEspera;
+
+  useEffect(() => {
+    if (!aguardandoStart(status)) return;
+    const prazo = setTimeout(() => setChaveEstourada(chaveDaEspera), PRAZO_DO_START_MS);
+    return () => clearTimeout(prazo);
+  }, [status, chaveDaEspera]);
 
   useEffect(() => {
     if (!wahaConfigured) return;
@@ -1088,6 +1251,7 @@ function QrDialog({
         if (cancelled) return;
         const s = res.data.status;
         setStatus(s);
+        if (s === "SCAN_QR_CODE") setMostrouCodigo(true);
         if (s === "WORKING" && !done.current) {
           done.current = true;
           onConnected();
@@ -1126,6 +1290,18 @@ function QrDialog({
     return () => clearInterval(iv);
   }, [status]);
 
+  async function gerarDeNovo() {
+    setPairing(true);
+    try {
+      await onForcePair(sessionId);
+      setStatus("STARTING");
+    } catch (err) {
+      mostrarErroDeConexao(err, "Não foi possível gerar um novo QR.", t);
+    } finally {
+      setPairing(false);
+    }
+  }
+
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-md">
@@ -1139,7 +1315,7 @@ function QrDialog({
         </DialogHeader>
         <div className="flex min-h-[16rem] flex-col items-center justify-center gap-3 py-2">
           {status === "SCAN_QR_CODE" ? (
-            <PairingOptions key={sessionId} sessionId={sessionId} qr={
+            <PairingOptions key={sessionId} sessionId={sessionId} telefoneInicial={telefone} aoDigitarTelefone={setTelefone} aceiteDoRiscoNoQr={aceiteDoRiscoNoQr} onCancelar={onClose} qr={
             // Sem `key={tick}`: trocar só o src reaproveita o mesmo <img>, e o
             // browser segura o frame anterior até decodificar o novo. Remontar o
             // elemento a cada refresh é o que causaria o flash branco.
@@ -1155,6 +1331,9 @@ function QrDialog({
               <CheckCircle size={28} weight="fill" aria-hidden />
               {t("Conectado!")}
             </div>
+          ) : mostrouCodigo && (status === "FAILED" || status === "STOPPED") ? (
+            // O código apareceu AQUI e a sessão caiu: venceu, ninguém desvinculou nada.
+            <CodigoVencido gerando={pairing} aoGerar={() => void gerarDeNovo()} />
           ) : status === "FAILED" || status === "STOPPED" ? (
             // Chegar aqui quase sempre significa credencial revogada: o número
             // foi desvinculado pelo celular e o engine não tem como voltar
@@ -1170,23 +1349,69 @@ function QrDialog({
               <Button
                 size="sm"
                 disabled={pairing}
-                onClick={async () => {
-                  setPairing(true);
-                  try {
-                    await onForcePair(sessionId);
-                    setStatus("STARTING");
-                  } catch (err) {
-                    mostrarErroDeConexao(err, "Não foi possível gerar um novo QR.", t);
-                  } finally {
-                    setPairing(false);
-                  }
-                }}
+                onClick={() => void gerarDeNovo()}
               >
                 {pairing ? (
                   <CircleNotch size={14} className="animate-spin" aria-hidden />
                 ) : (
                   <ArrowsClockwise size={14} aria-hidden />
                 )}
+                {t("Gerar novo QR")}
+              </Button>
+            </div>
+          ) : estourou && chaveConfirmando === chaveDaEspera ? (
+            // O `force` desconecta o número e obriga a escanear de novo, e o
+            // pareamento talvez voltasse sozinho no restart suave do vigia: o
+            // clique que descarta a credencial pede confirmação (issue #6639).
+            <div className="flex flex-col items-center gap-3 text-center">
+              <p className="text-sm">{t("Desconectar este número e gerar um QR novo? Será preciso escanear de novo.")}</p>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pairing}
+                  onClick={() => setChaveConfirmando(null)}
+                >
+                  {t("Cancelar")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={pairing}
+                  onClick={async () => {
+                    setPairing(true);
+                    try {
+                      await onForcePair(sessionId);
+                      setStatus("STARTING");
+                      setTentativa((v) => v + 1);
+                    } catch (err) {
+                      mostrarErroDeConexao(err, "Não foi possível gerar um novo QR.", t);
+                    } finally {
+                      setPairing(false);
+                    }
+                  }}
+                >
+                  {pairing && <CircleNotch size={14} className="animate-spin" aria-hidden />}
+                  {t("Confirmar")}
+                </Button>
+              </div>
+            </div>
+          ) : estourou ? (
+            // A sessão passou do prazo curto sem virar QR, conectar nem falhar.
+            // Em número já pareado o start suave devolve a sessão para STARTING
+            // e ela pode não sair mais de lá: sem esta saída a janela ficava em
+            // «Preparando o código…» para sempre. O `force` (stop + LOGOUT +
+            // start) descarta a credencial e devolve um QR — é o único caminho
+            // que resolve, e aqui ele existe mesmo com o número já pareado,
+            // depois de uma confirmação.
+            <div className="flex flex-col items-center gap-3 text-center">
+              <p className="text-sm text-error-fg">
+                {t(
+                  "A sessão não subiu depois do tempo de espera. Gere um novo QR para tentar outra vez — o número já pareado vai precisar ser escaneado de novo.",
+                )}
+              </p>
+              <Button size="sm" onClick={() => setChaveConfirmando(chaveDaEspera)}>
+                <ArrowsClockwise size={14} aria-hidden />
                 {t("Gerar novo QR")}
               </Button>
             </div>

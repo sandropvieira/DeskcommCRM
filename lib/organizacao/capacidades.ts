@@ -9,9 +9,9 @@
  * ─── DUAS RÉGUAS DE LEITURA, e elas são declaradas de propósito ─────────────
  *
  * As capacidades que NASCERAM desligadas (`propostas`, `cadencias`,
- * `apresentacao_do_catalogo`, `capacidade_do_produto`) ligam com o booleano
- * `true` e desligam com qualquer outra coisa: ausente, malformado, string ou
- * erro de banco. Falha fechada, como `modulosLigados()`.
+ * `apresentacao_do_catalogo`, `capacidade_do_produto`, `nota_da_equipe`) ligam
+ * com o booleano `true` e desligam com qualquer outra coisa: ausente, malformado,
+ * string ou erro de banco. Falha fechada, como `modulosLigados()`.
  *
  * As três de MÓDULO DE TABELA (`honorarios`, `comandas`, `servicos`, #5178)
  * fogem dessa régua de propósito: AUSENTE = SEGUE A INSTALAÇÃO, e só `false`
@@ -34,6 +34,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { redeSocialEmUso } from "@/lib/channels/social/em-uso";
 import { modulosLigados, type ModuloOpcional } from "@/lib/instalacao/modulos";
 import { logger } from "@/lib/logger";
+import { hotelariaAtivaNaEmpresa } from "@/lib/schemas/settings";
 import { telefoniaEmUso } from "@/lib/telefonia/em-uso";
 
 /**
@@ -53,6 +54,17 @@ import { telefoniaEmUso } from "@/lib/telefonia/em-uso";
  * Desligar não apaga o que foi guardado. A chave mora em
  * `settings.catalogo.capacidade`.
  *
+ * `nota_da_equipe` (#5348): a rotina que lê as conversas conduzidas pela equipe
+ * e grava checkpoint, BANT e nota consome IA a cada leitura e manda a conversa
+ * para o provedor. Por isso nasce DESLIGADA e cada empresa escolhe ligar. A
+ * chave mora em `settings.nota_da_equipe.enabled`; a ausência, um valor que não
+ * seja o booleano `true` ou erro de leitura deixam a rotina fora da rodada.
+ *
+ * `hotelaria` (migration 9636): o módulo de TABELA instalado no servidor mais a
+ * chave da empresa `settings.hotelaria.ativa`. Numa instalação de agência, o
+ * cliente que não é hotel não vê menu, gatilho nem ferramenta da IA de
+ * hotelaria — e é esta resposta que todos eles leem.
+ *
  * `rede_social` (#4075): a empresa conectou uma conta de rede social. Não é
  * chave que se liga: o sinal é a conexão (`lib/channels/social/em-uso.ts`), como
  * o tronco salvo é o da telefonia. Decide se o gatilho do comentário no
@@ -62,8 +74,11 @@ export const CAPACIDADES_DA_ORGANIZACAO = [
   "propostas",
   "telefonia",
   "cadencias",
+  "assistente_do_crm",
   "apresentacao_do_catalogo",
   "capacidade_do_produto",
+  "nota_da_equipe",
+  "hotelaria",
   "rede_social",
   // #5178 — módulos de TABELA com interruptor da empresa. Ficam depois das
   // capacidades que nasceram com a instalação: a empresa só pode DESLIGAR.
@@ -103,8 +118,11 @@ const MODULO_DA_CAPACIDADE: Record<CapacidadeDaOrganizacao, ModuloOpcional | nul
   propostas: "propostas",
   telefonia: null,
   cadencias: "cadencias",
+  assistente_do_crm: "studio",
   apresentacao_do_catalogo: null,
   capacidade_do_produto: null,
+  nota_da_equipe: null,
+  hotelaria: "hotelaria",
   rede_social: null,
   // #5178 — os três módulos de TABELA. `financeiro` e `catalogo_servicos` são
   // os slugs da INSTALAÇÃO; "comandas" e "servicos" são os nomes que o produto
@@ -152,6 +170,10 @@ function objeto(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
+export function empresaHabilitouAssistente(settings: unknown): boolean {
+  return objeto(objeto(settings)?.assistente_do_crm)?.enabled === true;
+}
+
 /**
  * `organizations.settings` + os módulos ligados na instalação + o sinal de
  * telefonia da organização → as capacidades ligadas. Pura; nunca lança.
@@ -170,6 +192,9 @@ export function capacidadesLigadas(
   redeSocialConectada = false,
 ): CapacidadeDaOrganizacao[] {
   const daEmpresa: CapacidadeDaOrganizacao[] = [];
+  if (empresaHabilitouAssistente(settings) && modulos.includes("studio")) {
+    daEmpresa.push("assistente_do_crm");
+  }
   const propostas = objeto(objeto(settings)?.proposals);
   const moduloDePropostas = MODULO_DA_CAPACIDADE.propostas;
   if (propostas?.enabled === true && moduloDePropostas && modulos.includes(moduloDePropostas)) {
@@ -187,6 +212,11 @@ export function capacidadesLigadas(
   }
   if (objeto(objeto(settings)?.catalogo)?.apresentacao === true) daEmpresa.push("apresentacao_do_catalogo");
   if (objeto(objeto(settings)?.catalogo)?.capacidade === true) daEmpresa.push("capacidade_do_produto");
+  if (objeto(objeto(settings)?.nota_da_equipe)?.enabled === true) daEmpresa.push("nota_da_equipe");
+  const moduloDeHotelaria = MODULO_DA_CAPACIDADE.hotelaria;
+  if (hotelariaAtivaNaEmpresa(settings) && moduloDeHotelaria && modulos.includes(moduloDeHotelaria)) {
+    daEmpresa.push("hotelaria");
+  }
   if (redeSocialConectada) daEmpresa.push("rede_social");
   // #5178 — módulos de TABELA com interruptor da empresa: a instalação é o TETO
   // (sem ela, nada), e a empresa desliga com `ativa: false`. Ausente segue a

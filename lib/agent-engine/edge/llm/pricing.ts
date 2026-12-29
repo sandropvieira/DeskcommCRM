@@ -50,6 +50,7 @@
  */
 
 import { multiplicadorDoDegrau, centsComDegrau } from '@/lib/ai/custo-escalonado';
+import { idSemVariante } from '@/lib/ai/modelo-id';
 
 import type { CacheTtl } from './stable-prefix';
 
@@ -74,6 +75,8 @@ const USD_PER_MTOK: Record<string, Preco> = {
   // ferramentas e não diz o tamanho de cada requisição: o degrau é cobrado POR PASSO, em
   // `custoPorPassosComDegrauDoHaiku` (#5017).
   'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite5m: 0.125, cacheWrite1h: 0.2 },
+  'claude-sonnet-5-6': { input: 2, output: 10, cacheRead: 0.1, cacheWrite5m: 2.5, cacheWrite1h: 4 },
+  'claude-opus-5-6': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 },
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite5m: 2.5, cacheWrite1h: 4 },
   'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 },
   'claude-sonnet-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite5m: 2.5, cacheWrite1h: 4 },
@@ -281,20 +284,30 @@ function chaveDoModelo(model: string): string | undefined {
   // ponto trocado por hífen entram no FIM: o id exato, o sem data e o sem prefixo
   // continuam vencendo, e um id que a tabela já conhece COM ponto (`gpt-6.1-terra`)
   // não é reescrito (issue #1931).
-  const semPrefixo = model.includes("/") ? model.slice(model.indexOf("/") + 1) : model;
+  //
+  // O roteador também anexa a VARIANTE (`anthropic/claude-haiku-4.5:beta`): é o
+  // MESMO modelo, logo a mesma linha, e só o recorte do sufixo a acha. As formas
+  // da variante também entram no FIM, pela mesma razão do ponto — e `:free` fica
+  // de fora (`idSemVariante`): a linha gratuita não herda a tarifa da paga.
   const comHifen = (id: string) => id.replace(/\./g, "-");
-  const candidatos = [
-    model,
-    model.replace(/-\d{8}$/, ""),
-    model.replace(/-\d{4}-\d{2}-\d{2}$/, ""),
-    semPrefixo,
-    semPrefixo.replace(/-\d{8}$/, ""),
-    semPrefixo.replace(/-\d{4}-\d{2}-\d{2}$/, ""),
-    comHifen(semPrefixo),
-    comHifen(semPrefixo.replace(/-\d{8}$/, "")),
-    comHifen(semPrefixo.replace(/-\d{4}-\d{2}-\d{2}$/, "")),
-    comHifen(model),
-  ];
+  const formas = (id: string): string[] => {
+    const semPrefixo = id.includes("/") ? id.slice(id.indexOf("/") + 1) : id;
+    return [
+      id,
+      id.replace(/-\d{8}$/, ""),
+      id.replace(/-\d{4}-\d{2}-\d{2}$/, ""),
+      semPrefixo,
+      semPrefixo.replace(/-\d{8}$/, ""),
+      semPrefixo.replace(/-\d{4}-\d{2}-\d{2}$/, ""),
+      comHifen(semPrefixo),
+      comHifen(semPrefixo.replace(/-\d{8}$/, "")),
+      comHifen(semPrefixo.replace(/-\d{4}-\d{2}-\d{2}$/, "")),
+      comHifen(id),
+    ];
+  };
+  const semVariante = idSemVariante(model);
+  const candidatos =
+    semVariante === null ? formas(model) : [...formas(model), ...formas(semVariante)];
   return candidatos.find((id) => USD_PER_MTOK[id] !== undefined);
 }
 
